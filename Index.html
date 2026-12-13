@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Assistant</title>
+<style>
+  body { font-family: sans-serif; background:#111; color:#eee; margin:0; padding:16px; }
+  #log { height:60vh; overflow-y:auto; border:1px solid #333; padding:10px; border-radius:8px; }
+  .me { color:#8cf; margin:6px 0; }
+  .ai { color:#cfc; margin:6px 0; }
+  #mic { width:100%; padding:20px; font-size:20px; margin-top:12px; border:0; border-radius:12px; background:#2a7; color:#fff; }
+  #keybox { width:100%; margin-top:8px; padding:8px; box-sizing:border-box; }
+</style>
+</head>
+<body>
+<h2>My Assistant</h2>
+<div id="log"></div>
+<button id="mic">Tap and speak</button>
+<input id="keybox" type="password" placeholder="Paste your Gemini API key once">
+
+<script>
+const MODEL = 'gemini-2.5-flash';
+const log = document.getElementById('log');
+const keybox = document.getElementById('keybox');
+keybox.value = localStorage.getItem('assistant_key') || '';
+keybox.onchange = () => localStorage.setItem('assistant_key', keybox.value.trim());
+
+let contents = [];
+
+function add(cls, text) {
+  const d = document.createElement('div');
+  d.className = cls; d.textContent = text;
+  log.appendChild(d); log.scrollTop = log.scrollHeight;
+}
+
+function speak(text) {
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'bn-IN';
+  speechSynthesis.speak(u);
+}
+
+const tools = [{ functionDeclarations: [
+  { name: 'open_youtube_search', description: 'Search YouTube', parameters: { type:'OBJECT', properties:{ query:{type:'STRING'} }, required:['query'] } },
+  { name: 'open_maps', description: 'Directions or place search in Google Maps', parameters: { type:'OBJECT', properties:{ place:{type:'STRING'} }, required:['place'] } },
+  { name: 'open_google_search', description: 'Search Google', parameters: { type:'OBJECT', properties:{ query:{type:'STRING'} }, required:['query'] } },
+  { name: 'set_timer', description: 'Start a countdown timer', parameters: { type:'OBJECT', properties:{ seconds:{type:'NUMBER'} }, required:['seconds'] } },
+  { name: 'set_alarm', description: 'Set an alarm', parameters: { type:'OBJECT', properties:{ hour:{type:'NUMBER'}, minute:{type:'NUMBER'} }, required:['hour','minute'] } },
+  { name: 'add_calendar_event', description: 'Add a calendar event', parameters: { type:'OBJECT', properties:{ title:{type:'STRING'}, start:{type:'STRING', description:'YYYYMMDDTHHMMSS'}, end:{type:'STRING', description:'YYYYMMDDTHHMMSS'} }, required:['title','start','end'] } }
+] }];
+
+function runTool(name, a) {
+  const e = encodeURIComponent;
+  if (name === 'open_youtube_search') window.open('https://www.youtube.com/results?search_query=' + e(a.query));
+  if (name === 'open_maps') window.open('https://www.google.com/maps/dir/?api=1&destination=' + e(a.place));
+  if (name === 'open_google_search') window.open('https://www.google.com/search?q=' + e(a.query));
+  if (name === 'set_timer') window.open('intent:#Intent;action=android.intent.action.SET_TIMER;i.android.intent.extra.alarm.LENGTH=' + Math.round(a.seconds) + ';end');
+  if (name === 'set_alarm') window.open('intent:#Intent;action=android.intent.action.SET_ALARM;i.android.intent.extra.alarm.HOUR=' + a.hour + ';i.android.intent.extra.alarm.MINUTES=' + a.minute + ';end');
+  if (name === 'add_calendar_event') window.open('https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + e(a.title) + '&dates=' + a.start + '/' + a.end);
+  return { result: 'done' };
+}
+
+async function askGemini(text) {
+  contents.push({ role:'user', parts:[{ text }] });
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + MODEL + ':generateContent?key=' + keybox.value.trim();
+  const body = {
+    systemInstruction: { parts:[{ text:'You are a friendly phone voice assistant. Reply briefly in the language the user speaks. Use tools when the user wants to open or set something.' }] },
+    tools: tools,
+    contents: contents
+  };
+  const res = await fetch(url, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!data.candidates) return 'Error: ' + JSON.stringify(data.error || data);
+  const parts = data.candidates[0].content.parts || [];
+  contents.push({ role:'model', parts: parts });
+  let reply = '';
+  const responses = [];
+  for (const p of parts) {
+    if (p.text) reply += p.text + ' ';
+    if (p.functionCall) responses.push({ functionResponse: { name: p.functionCall.name, response: runTool(p.functionCall.name, p.functionCall.args || {}) } });
+  }
+  if (responses.length) contents.push({ role:'user', parts: responses });
+  return reply.trim() || 'Done.';
+}
+
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const rec = new SR();
+rec.lang = 'bn-IN';
+rec.onresult = async (ev) => {
+  const text = ev.results[0][0].transcript;
+  add('me', text);
+  const reply = await askGemini(text);
+  add('ai', reply);
+  speak(reply);
+};
+document.getElementById('mic').onclick = () => { speechSynthesis.cancel(); rec.start(); };
+</script>
+</body>
+</html>
